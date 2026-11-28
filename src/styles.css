@@ -176,6 +176,8 @@ button.glow::after { content: ''; position: absolute; inset: 0; background: line
 /* ---------- design ---------- */
 #step-design { padding: 0; }
 .design-grid { display: grid; grid-template-columns: 270px 1fr 330px; height: 100%; }
+.design-grid.walk-only { grid-template-columns: 1fr; }
+.design-grid.walk-only .panel.left, .design-grid.walk-only .panel.right { display: none; }
 .panel { background: rgba(15, 19, 28, 0.85); display: flex; flex-direction: column; min-height: 0; overflow: auto; }
 .panel.left { border-right: 1px solid var(--line); }
 .panel.right { border-left: 1px solid var(--line); }
@@ -231,11 +233,29 @@ button.glow::after { content: ''; position: absolute; inset: 0; background: line
 .kbd-hint { position: absolute; bottom: 14px; left: 14px; font-size: 11.5px; color: var(--dim); pointer-events: none; }
 .kbd-hint b { color: var(--muted); font-family: 'JetBrains Mono', monospace; font-weight: 500; border: 1px solid var(--line2); border-radius: 4px; padding: 0 4px; }
 .walk-hud { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
-.walk-hud .hud-top { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; pointer-events: auto; align-items: center; }
-.crosshair { position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px; border: 2px solid rgba(255, 255, 255, 0.8); border-radius: 50%; mix-blend-mode: difference; }
+.walk-hud .hud-top { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; pointer-events: auto; align-items: center; white-space: nowrap; max-width: calc(100% - 32px); }
+.walk-hud .hud-top button { white-space: nowrap; }
+#exitWalk { border-color: rgba(255, 59, 92, 0.5); }
+.walk-title { font-size: 11px; letter-spacing: 0.1em; color: var(--accent2); font-weight: 700; padding: 0 6px; }
 .minimap { position: absolute; right: 12px; top: 56px; width: 180px; height: 160px; background: rgba(10, 13, 20, 0.8); border: 1px solid var(--line2); border-radius: 12px; }
-.hud-hint { position: absolute; bottom: 60px; left: 50%; transform: translateX(-50%); background: rgba(10, 13, 20, 0.8); border: 1px solid var(--line2); padding: 8px 14px; border-radius: 999px; font-size: 12px; color: var(--muted); }
+.hud-hint { position: absolute; bottom: 64px; left: 50%; transform: translateX(-50%); background: rgba(10, 13, 20, 0.82); border: 1px solid var(--line2); padding: 10px 18px; border-radius: 14px; font-size: 12px; color: var(--muted); text-align: center; line-height: 1.55; transition: opacity 0.6s ease, transform 0.6s ease; max-width: calc(100% - 32px); }
 .hud-hint b { color: var(--text); }
+.hud-hint .hint-title { font-size: 11px; letter-spacing: 0.12em; font-weight: 700; color: var(--accent2); }
+.hud-hint .hint-sub { font-size: 11px; opacity: 0.8; }
+.hud-hint.faded { opacity: 0; transform: translateX(-50%) translateY(8px); }
+.walk-state { position: absolute; bottom: 22px; left: 50%; transform: translateX(-50%); background: rgba(10, 13, 20, 0.86); border: 1px solid var(--line2); padding: 5px 12px; border-radius: 999px; font-size: 12px; color: var(--text); font-weight: 650; }
+.walk-keys { position: absolute; left: 16px; bottom: 18px; display: grid; grid-template-columns: repeat(3, 26px); gap: 4px; opacity: 0.85; }
+.walk-keys b { display: grid; place-items: center; height: 26px; border-radius: 6px; border: 1px solid var(--line2); background: rgba(10, 13, 20, 0.8); font: 600 11px 'JetBrains Mono', monospace; color: var(--muted); transition: background 0.08s, color 0.08s; }
+.walk-keys b.on { background: var(--accent); color: #fff; border-color: transparent; }
+.walk-blocked { position: absolute; bottom: 58px; left: 50%; transform: translateX(-50%) translateY(6px); background: rgba(40, 14, 22, 0.92); border: 1px solid rgba(255, 59, 92, 0.55); color: #ffd6de; padding: 7px 14px; border-radius: 10px; font-size: 13px; font-weight: 600; opacity: 0; transition: opacity 0.2s, transform 0.2s; white-space: nowrap; }
+.walk-prompt { position: absolute; left: 50%; bottom: 104px; transform: translateX(-50%) translateY(6px); display: flex; flex-direction: column; align-items: center; gap: 6px; opacity: 0; transition: opacity 0.18s, transform 0.18s; pointer-events: none; }
+.walk-prompt.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.walk-prompt .wp-title { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); background: rgba(10, 13, 20, 0.7); padding: 2px 8px; border-radius: 6px; }
+.walk-prompt .wp-acts { display: flex; gap: 8px; }
+.walk-prompt .wp-act { display: flex; align-items: center; gap: 8px; background: rgba(10, 13, 20, 0.88); border: 1px solid var(--line2); border-radius: 10px; padding: 6px 12px 6px 6px; font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; }
+.walk-prompt .wp-act kbd { display: inline-grid; place-items: center; min-width: 24px; height: 24px; padding: 0 5px; border-radius: 6px; background: #f2f4f8; color: #10131a; font: 700 12px 'JetBrains Mono', monospace; box-shadow: 0 2px 0 rgba(0, 0, 0, 0.35); }
+.walk-prompt.active .wp-act kbd { background: var(--accent); color: #fff; }
+.walk-blocked.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 #xrSlot button { position: static !important; transform: none !important; left: auto !important; bottom: auto !important; width: auto !important; padding: 5px 12px !important; font: 600 12px Inter, sans-serif !important; border-radius: 8px !important; border: 1px solid var(--line2) !important; background: var(--bg2) !important; opacity: 1 !important; }
 .ar-hud { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); display: flex; gap: 16px; align-items: center; background: rgba(18, 23, 34, 0.9); border: 1px solid var(--line2); border-radius: 12px; padding: 8px 14px; z-index: 2; }
 .ar-hud input[type=range] { width: 100px; accent-color: var(--accent); }

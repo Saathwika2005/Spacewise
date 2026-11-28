@@ -127,7 +127,7 @@
               <div class="seg" id="viewSeg">
                 <button data-view="orbit" title="3D dollhouse (1)">3D</button>
                 <button data-view="plan" title="Top-down plan (2)">Plan</button>
-                <button data-view="walk" title="First-person VR walkthrough (3)">Walk</button>
+                <button data-view="walk" title="Walk inside room (3)">Walk Inside</button>
                 <button data-view="ar" title="Overlay on your photo (4)">AR photo</button>
               </div>
               <div class="toggles" id="toggles">
@@ -148,14 +148,24 @@
               <div class="ar-photo" id="arPhoto"></div>
               <div class="inspector hidden" id="inspector"></div>
               <div class="walk-hud hidden" id="walkHud">
-                <div class="crosshair"></div>
                 <div class="hud-top">
+                  <div class="walk-title">WALK MODE</div>
                   <div class="seg small" id="personaSeg"></div>
-                  <div class="seg small" id="stereoSeg"><button data-stereo="off">Mono</button><button data-stereo="anaglyph">Anaglyph 3D</button><button data-stereo="sbs">Side-by-side</button></div>
-                  <span id="xrSlot"></span>
+                  <div class="seg small" id="stereoSeg"><button data-stereo="off">Mono</button><button data-stereo="anaglyph">Anaglyph 3D</button></div>
+                  <button class="ghost mini" id="exitWalk">Exit Walk Mode</button>
                 </div>
                 <canvas class="minimap" id="minimap"></canvas>
-                <div class="hud-hint" id="walkHint">Click to look around · <b>WASD</b> move · <b>Shift</b> run · <b>Esc</b> release</div>
+                <div class="hud-hint" id="walkHint">
+                  <div><b>WASD</b> / <b>Arrow keys</b> to move · <b>Shift</b> run · <b>F</b> interact · <b>Esc</b> exit</div>
+                  <div class="hint-sub">Explore your room from a human perspective.</div>
+                </div>
+                <div class="walk-keys" id="walkKeys" aria-hidden="true">
+                  <span></span><b data-k="fwd">W</b><span></span>
+                  <b data-k="left">A</b><b data-k="back">S</b><b data-k="right">D</b>
+                </div>
+                <div class="walk-blocked" id="walkBlocked" role="status" aria-live="polite"></div>
+                <div class="walk-prompt" id="walkPrompt" aria-live="polite"></div>
+                <div class="walk-state" id="walkState">Idle</div>
               </div>
               <div class="ar-hud hidden" id="arHud">
                 <label class="check"><input type="checkbox" id="arDiminish" checked /> Remove original furniture</label>

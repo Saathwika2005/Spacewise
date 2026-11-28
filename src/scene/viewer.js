@@ -1,7 +1,7 @@
 // Main 3D viewport. Modes:
 //   orbit — dollhouse 3D view with automatic wall cutaway
 //   plan  — orthographic top-down plan with labels
-//   walk  — desktop VR first-person walkthrough (+ stereo / WebXR)
+//   walk  — desktop third-person walkthrough
 //   ar    — 3D layout registered onto the user's own photograph
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -30,7 +30,6 @@ export class Viewer {
     r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
     r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = 1.05;
     r.outputColorSpace = THREE.SRGBColorSpace;
-    r.xr.enabled = true;
     container.appendChild(r.domElement);
     this.labels = new CSS2DRenderer();
     this.labels.domElement.className = 'label-layer';
@@ -58,13 +57,17 @@ export class Viewer {
     this.arCam = new THREE.PerspectiveCamera(50, 1, 0.05, 100);
     this.arCam.matrixAutoUpdate = false;
 
-    this.walk = new Walkthrough(r, r.domElement);
-    this.walk.controls.addEventListener('lock', () => this.on.walkLock?.(true));
-    this.walk.controls.addEventListener('unlock', () => this.on.walkLock?.(false));
+    this.walk = new Walkthrough(r, r.domElement, scene);
+    this.walk.onBlocked = (name) => this.on.walkBlocked?.(name);
+    this.walk.onState = (s) => this.on.walkState?.(s);
+    this.walk.onPrompt = (p) => this.on.walkPrompt?.(p);
+    this.walk.onMessage = (m) => this.on.walkMessage?.(m);
+    this.walk.getWorldRefs = () => ({ meshes: this.meshes, fixtures: this.roomObj?.fixtures || [] });
     scene.add(this.walk.camera);
 
     this.overlays = new Overlays(scene);
     this.selection = new THREE.Group(); scene.add(this.selection);
+    this.rotateHandle = null;
 
     this.raycaster = new THREE.Raycaster();
     this.floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -132,6 +135,7 @@ export class Viewer {
   select(id) { this.selectedId = id; this.refreshSelection(); }
   refreshSelection() {
     this.selection.clear();
+    this.rotateHandle = null;
     const it = this.items.find((i) => i.id === this.selectedId);
     if (!it) return;
     const geo = new THREE.BoxGeometry(it.w + 0.06, Math.max(it.h, 0.04) + 0.06, it.d + 0.06);
@@ -144,7 +148,22 @@ export class Viewer {
     arrow.rotation.set(Math.PI / 2, 0, 0);
     const holder = new THREE.Group(); holder.add(arrow); arrow.position.set(0, 0, it.d / 2 + 0.2);
     holder.position.set(it.x, 0.03, it.z); holder.rotation.y = it.rot;
-    this.selection.add(edges, ring, holder);
+    const handle = new THREE.Group();
+    const hr = Math.max(0.28, Math.hypot(it.w, it.d) / 2 + 0.22);
+    const torus = new THREE.Mesh(
+      new THREE.TorusGeometry(0.08, 0.018, 10, 20),
+      new THREE.MeshBasicMaterial({ color: 0x6ee7ff, transparent: true, opacity: 0.95, depthWrite: false }),
+    );
+    torus.rotation.x = Math.PI / 2;
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.08, 10), new THREE.MeshBasicMaterial({ color: 0x6ee7ff, depthWrite: false }));
+    cone.position.set(0.08, 0, 0); cone.rotation.z = -Math.PI / 2;
+    torus.add(cone);
+    handle.add(torus);
+    handle.position.set(it.x + Math.sin(it.rot) * hr, 0.06, it.z + Math.cos(it.rot) * hr);
+    handle.userData.rotateHandle = true;
+    handle.userData.itemId = it.id;
+    this.rotateHandle = handle;
+    this.selection.add(edges, ring, holder, handle);
   }
 
   updateOverlays(report, toggles) { this.report = report; this.toggles = toggles; this.overlays.update(this.room, this.items, report, toggles); }
@@ -183,7 +202,12 @@ export class Viewer {
     this.renderer.setClearColor(mode === 'ar' ? 0x000000 : 0x0d1017, mode === 'ar' ? 0 : 1);
     this.el.classList.toggle('ar-mode', mode === 'ar');
     this.scene.background = mode === 'walk' ? this.sky() : null;
-    if (mode === 'walk') this.walk.enter(this.room, this.items);
+    if (mode === 'walk') {
+      this.walk.enter(this.room, this.items, {
+        fromCamera: this.cam.position.clone(),
+        fromTarget: this.controls.target.clone(),
+      });
+    }
     if (mode === 'plan') this.fitPlan();
     this.resize();
   }
@@ -269,24 +293,58 @@ export class Viewer {
     return hits.length ? hits[0].object.userData.itemId : null;
   }
 
+  pickRotateHandle(e) {
+    if (!this.rotateHandle) return null;
+    this.raycaster.setFromCamera(this.ndc(e), this.activeCamera());
+    const hits = this.raycaster.intersectObject(this.rotateHandle, true);
+    return hits.length ? this.rotateHandle.userData.itemId : null;
+  }
+
   bindPointer() {
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', (e) => {
-      if (this.mode === 'walk') { if (!this.walk.controls.isLocked) this.walk.controls.lock(); return; }
+      if (this.mode === 'walk') {
+        dom.style.cursor = '';
+        return;
+      }
       if (e.button !== 0) return;
+      const rotId = this.pickRotateHandle(e);
+      if (rotId) {
+        const it = this.items.find((i) => i.id === rotId);
+        const p = this.floorPoint(e);
+        if (!it || !p) return;
+        this.drag = { type: 'rotate', id: rotId, cx: it.x, cz: it.z, base: it.rot, start: Math.atan2(p.x - it.x, p.z - it.z) };
+        this.controls.enabled = false; this.planControls.enabled = false;
+        dom.setPointerCapture(e.pointerId);
+        return;
+      }
       const id = this.pick(e);
       this.on.select?.(id);
       if (!id) return;
       const it = this.items.find((i) => i.id === id);
       if (!it || it.locked) return;
       const p = this.floorPoint(e); if (!p) return;
-      this.drag = { id, dx: it.x - p.x, dz: it.z - p.z, moved: false };
+      this.drag = { type: 'move', id, dx: it.x - p.x, dz: it.z - p.z, moved: false };
       this.controls.enabled = false; this.planControls.enabled = false;
       dom.setPointerCapture(e.pointerId);
     });
     dom.addEventListener('pointermove', (e) => {
-      if (this.mode === 'walk') return;
-      if (!this.drag) { dom.style.cursor = this.pick(e) ? 'grab' : ''; return; }
+      if (this.mode === 'walk') {
+        dom.style.cursor = '';
+        return;
+      }
+      if (!this.drag) {
+        if (this.pickRotateHandle(e)) dom.style.cursor = 'crosshair';
+        else dom.style.cursor = this.pick(e) ? 'grab' : '';
+        return;
+      }
+      if (this.drag.type === 'rotate') {
+        const p = this.floorPoint(e); if (!p) return;
+        const ang = Math.atan2(p.x - this.drag.cx, p.z - this.drag.cz);
+        this.drag.moved = true;
+        this.on.rotate?.(this.drag.id, this.drag.base + (ang - this.drag.start));
+        return;
+      }
       const p = this.floorPoint(e); if (!p) return;
       dom.style.cursor = 'grabbing';
       let x = p.x + this.drag.dx, z = p.z + this.drag.dz;
@@ -295,6 +353,10 @@ export class Viewer {
       this.on.move?.(this.drag.id, x, z, e.altKey);
     });
     const end = (e) => {
+      if (this.mode === 'walk') {
+        dom.style.cursor = '';
+        return;
+      }
       if (!this.drag) return;
       const d = this.drag; this.drag = null;
       this.controls.enabled = this.mode === 'orbit'; this.planControls.enabled = this.mode === 'plan';
@@ -327,7 +389,7 @@ export class Viewer {
     if (this.mode === 'orbit') { this.controls.update(); this.roomObj.setCutaway(this.cam.position, true); }
     else this.roomObj.setCutaway(this.cam.position, false);
     if (this.mode === 'plan') this.planControls.update();
-    if (this.mode === 'walk') { this.walk.update(dt); this.on.walkTick?.(this.walk.camera); this.walk.render(this.scene); return; }
+    if (this.mode === 'walk') { this.walk.update(dt); this.on.walkTick?.(this.walk); this.walk.render(this.scene); return; }
     if (this.mode === 'ar') {
       const rc = this.arRect();
       this.renderer.setScissorTest(true);

@@ -1,6 +1,6 @@
 # LayoutLens — photo-to-3D room layout studio
 
-Upload a photo of a room. LayoutLens detects the furniture, asks for real dimensions, and rebuilds the room in 3D at true scale. It then flags collisions and blocked walkways, simulates daylight and TV sightlines, and generates optimised layouts. You can walk through the result in first person (desktop VR) or see it **overlaid on your own photo** (AR). It all runs in an ordinary laptop browser, with no headset required.
+Upload a photo of a room. LayoutLens detects the furniture, asks for real dimensions, and rebuilds the room in 3D at true scale. It then flags collisions and blocked walkways, simulates daylight and TV sightlines, and generates optimised layouts. You can walk through the result as a third-person character or see it **overlaid on your own photo** (AR). It all runs in an ordinary laptop browser, with no headset required.
 
 **Pipeline:** photo → in-browser detection → dimensions + 4-pin calibration → metric 3D room → live analysis → parallel optimisation → walk through it (VR) or see it in your photo (AR).
 
@@ -30,7 +30,7 @@ There are three ways to start:
 ### Views
 - **3D** — a dollhouse view with an automatic wall cutaway. Hidden walls still cast sun shadows.
 - **Plan** — an orthographic top-down view with labels.
-- **Walk** — a desktop VR walkthrough with WASD + mouse-look and a collision body. Personas: standing adult, wheelchair user, child. Output modes: mono, red/cyan anaglyph, or side-by-side for cardboard viewers; WebXR is used when a headset is present.
+- **Walk Inside** — a third-person walkthrough of the exact room in the editor. A rigged human character (Mixamo skeleton, animated idle/walk/run) is followed by a smooth camera that stays behind it and pulls in rather than entering walls. 8-direction movement with WASD/arrows, swept collision against walls and furniture ("Blocked by Wardrobe"). Every catalogue item (and the room's doors, windows and light switch) has an interaction — sleep, sit, work at the desk, open wardrobes/drawers/fridge/oven, cook, wash hands, browse books, water plants, switch lamps and the TV — defined as metadata in `src/scene/walk/interact/FurnitureInteractionRegistry.js`. Personas: standing adult, wheelchair user, child. Output modes: mono or red/cyan anaglyph (no headset required).
 - **AR photo** — the 3D layout rendered from the recovered camera on top of your photo. Detected original furniture is removed by inpainting (diminished reality), and a compare slider and opacity control are included.
 
 ### Analysis overlays
@@ -72,4 +72,8 @@ node engine/bridge.mjs
 ```
 
 ## Keyboard
-`1-4` switch views · drag to move · `R` rotate 90° · `Q/E` ±15° · `Del` remove · `Alt` drag without snapping · `Ctrl+Z / Ctrl+Y` undo/redo · Walk: `WASD`, `Shift` run, `Esc` release mouse.
+`1-4` switch views · drag to move · use the ⟳ handle on selected items to rotate freely · `R` rotate 90° · `Q/E` ±15° · `Del` remove · `Alt` drag without snapping · `Ctrl+Z / Ctrl+Y` undo/redo · Walk: `WASD`/arrows move in 8 directions (relative to the camera), `Shift` run, `F` interact (`E` secondary action), `G` get up / stop, `Esc` exit.
+
+### Third-party assets
+
+`public/models/Michelle.glb` and `public/models/Xbot.glb` are character models from the three.js examples (characters and animations from Adobe Mixamo). Walk Mode uses Michelle as the body and Xbot's motion-captured idle/walk/run clips, retargeted at load time. Interaction poses (sit, lie, reach, type, …) are procedural key poses authored in `src/scene/walk/CharacterPoses.js`. If the models can't load, a procedural humanoid is used instead.

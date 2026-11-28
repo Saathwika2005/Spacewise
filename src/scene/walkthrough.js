@@ -1,105 +1,219 @@
-// Desktop VR walkthrough: first-person navigation with a physical body capsule
-// that collides with walls and furniture, eye-height "personas" (standing adult,
-// wheelchair user, child) for accessibility evaluation, and stereoscopic output
-// (red/cyan anaglyph, side-by-side for cardboard viewers, WebXR when available).
+// Walk Mode manager: third-person exploration of the exact room in the editor.
+//
+// Runs inside the Viewer's single render loop (Viewer.frame → update/render).
+// It shares the Viewer's scene — the same room shell and furniture meshes —
+// and only adds the character and its own camera. Collision uses the editor's
+// live item data, so what you walk around is exactly what you arranged.
+//
+//   CharacterController  input → swept, collision-aware motion, Y-only yaw
+//   ThirdPersonCamera    damped follow camera, lookAt(world up) only
+//   CharacterModel       rigged GLB (Mixamo skeleton) + procedural fallback
+//   CharacterAnimation…  speed-driven idle/walk/run blending + interaction poses
+//   InteractionManager   furniture interactions (see walk/interact/)
 import * as THREE from 'three';
-import { PointerLockControls } from 'three/examples/jsm/controls/PointerLockControls.js';
 import { AnaglyphEffect } from 'three/examples/jsm/effects/AnaglyphEffect.js';
-import { StereoEffect } from 'three/examples/jsm/effects/StereoEffect.js';
-import { worldToLocal, localToWorld, wallPoint, wallInward } from '../engine/geometry.js';
-import { CATALOG } from '../core/catalog.js';
+import { createCharacterRoot, createProceduralHumanoid, loadRiggedCharacter } from './walk/CharacterModel.js';
+import { CharacterController } from './walk/CharacterController.js';
+import { ThirdPersonCamera } from './walk/ThirdPersonCamera.js';
+import { InteractionManager, INTERACT_KEYS } from './walk/interact/InteractionManager.js';
 
 export const PERSONAS = {
-  adult: { label: 'Standing adult', eye: 1.62, radius: 0.22 },
-  wheelchair: { label: 'Wheelchair user', eye: 1.2, radius: 0.38 },
-  child: { label: 'Child (7 yrs)', eye: 1.05, radius: 0.18 },
+  adult: { label: 'Standing adult', eye: 1.62, radius: 0.22, scale: 1 },
+  wheelchair: { label: 'Wheelchair user', eye: 1.2, radius: 0.38, scale: 1 },
+  child: { label: 'Child (7 yrs)', eye: 1.05, radius: 0.18, scale: 0.7 },
 };
 
+const BLOCK_REPEAT_MS = 1400;
+
 export class Walkthrough {
-  constructor(renderer, dom) {
+  constructor(renderer, dom, scene, { loadModel = true } = {}) {
     this.renderer = renderer;
-    this.camera = new THREE.PerspectiveCamera(72, 1, 0.05, 60);
-    this.controls = new PointerLockControls(this.camera, dom);
-    this.keys = new Set();
-    this.vel = new THREE.Vector3();
+    this.scene = scene;
+    this.dom = dom;
+    this.camera = new THREE.PerspectiveCamera(66, 1, 0.05, 60);
+    this.camera.up.set(0, 1, 0);
     this.persona = 'adult';
     this.stereo = 'off';
-    this.anaglyph = new AnaglyphEffect(renderer);
-    this.sbs = new StereoEffect(renderer);
-    this.sbs.setEyeSeparation(0.064);
-    this.bob = 0;
-    this.collisions = 0;
-    this._kd = (e) => { if (this.active) { this.keys.add(e.code); if (['Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault(); } };
-    this._ku = (e) => this.keys.delete(e.code);
-    addEventListener('keydown', this._kd); addEventListener('keyup', this._ku);
-  }
-  enter(room, items) {
-    this.active = true; this.room = room; this.items = items;
-    const door = room.doors?.[0];
-    let start = [room.width / 2, room.length / 2], look = [room.width / 2, room.length / 2 + 1];
-    if (door) {
-      const inward = wallInward(door.wall);
-      start = wallPoint(room, door.wall, door.offset + door.width / 2, 0.6);
-      look = [start[0] + inward[0], start[1] + inward[1]];
-    }
-    this.camera.position.set(start[0], PERSONAS[this.persona].eye, start[1]);
-    this.camera.lookAt(look[0], PERSONAS[this.persona].eye - 0.1, look[1]);
-  }
-  exit() { this.active = false; this.keys.clear(); if (this.controls.isLocked) this.controls.unlock(); }
-  setItems(items) { this.items = items; }
-  setPersona(p) { this.persona = p; this.camera.position.y = PERSONAS[p].eye; }
-  resize(w, h) { this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); this.anaglyph.setSize(w, h); this.sbs.setSize(w, h); }
+    this.anaglyph = renderer ? new AnaglyphEffect(renderer) : null;
 
-  resolveCollisions(p) {
-    const r = PERSONAS[this.persona].radius;
-    let hit = false;
-    p.x = Math.min(Math.max(p.x, r), this.room.width - r);
-    p.z = Math.min(Math.max(p.z, r), this.room.length - r);
-    for (const it of this.items) {
-      const c = CATALOG[it.type];
-      if (c.collide === false || it.h < 0.25) continue;
-      const [lx, lz] = worldToLocal(it, p.x, p.z);
-      const hw = it.w / 2, hd = it.d / 2;
-      const cx = Math.max(-hw, Math.min(hw, lx)), cz = Math.max(-hd, Math.min(hd, lz));
-      const dx = lx - cx, dz = lz - cz, d = Math.hypot(dx, dz);
-      if (d < r) {
-        hit = true;
-        let nx, nz;
-        if (d > 1e-6) { nx = dx / d; nz = dz / d; }
-        else { // centre inside the box: push out along the shallowest axis
-          const px = hw - Math.abs(lx), pz = hd - Math.abs(lz);
-          if (px < pz) { nx = Math.sign(lx) || 1; nz = 0; } else { nx = 0; nz = Math.sign(lz) || 1; }
-        }
-        const [wx, wz] = localToWorld(it, cx + nx * r, cz + nz * r);
-        p.x = wx; p.z = wz;
-      }
+    const { root, visual } = createCharacterRoot();
+    this.avatar = root;
+    this.visual = visual;
+    this.avatar.visible = false;
+    scene.add(root);
+    this.setBody(createProceduralHumanoid());
+    if (loadModel) {
+      loadRiggedCharacter().then((body) => this.setBody(body)).catch((e) => console.warn('[walk] rigged character unavailable, using procedural humanoid:', e?.message || e));
     }
-    return hit;
+
+    this.character = new CharacterController({ root, personas: PERSONAS });
+    this.follow = new ThirdPersonCamera(this.camera);
+    this.interact = new InteractionManager({
+      controller: this.character, collision: this.character.collision,
+      root, visual, getBody: () => this.body, scene,
+    });
+    this.interact.onPrompt = (p) => this.onPrompt?.(p);
+    this.interact.onMessage = (m) => this.onMessage?.(m);
+    this.getWorldRefs = () => ({ meshes: new Map(), fixtures: [] }); // set by the Viewer
+
+    this.keys = new Set();
+    this.active = false;
+    this.last = { moving: false, blocked: '' };
+    this.blockLog = new Map(); // name -> last time shown
+
+    this._kd = (e) => {
+      const t = e.target;
+      if (t && t.matches?.('input, textarea, select, [contenteditable="true"]')) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (INTERACT_KEYS[e.code]) {
+        if (!e.repeat && this.interact.handleKey(e.code)) e.preventDefault();
+        return;
+      }
+      this.keys.add(e.code);
+      if (/^(Arrow|Key[WASD]$|Space)/.test(e.code)) e.preventDefault();
+    };
+    this._ku = (e) => this.keys.delete(e.code);
+    this._clear = () => this.keys.clear();
+    this._vis = () => { if (document.hidden) this.keys.clear(); };
+  }
+
+  /** Swap the visual body (procedural → GLB once loaded). */
+  setBody(body) {
+    if (this.body) { this.visual.remove(this.body.model); this.body.animator.stop?.(); }
+    this.body = body;
+    this.visual.add(body.model);
+    this.bodyMats = [];
+    body.model.traverse((o) => { if (o.isMesh) for (const m of [].concat(o.material)) { m.userData.baseOpacity ??= m.opacity; this.bodyMats.push(m); } });
+    this.bodyOpacity = 1;
+    this.applyPersonaScale();
+  }
+
+  applyPersonaScale() { this.visual.scale.setScalar(PERSONAS[this.persona].scale); }
+
+  enter(room, items, opts = {}) {
+    this.active = true;
+    this.room = room;
+    this.items = items;
+    this.keys.clear();
+    addEventListener('keydown', this._kd);
+    addEventListener('keyup', this._ku);
+    addEventListener('blur', this._clear);
+    document.addEventListener('visibilitychange', this._vis);
+
+    this.character.setPersona(this.persona);
+    this.character.setWorld(room, items);
+    this.interact.reset();
+    this.interact.setWorld({ room, items, ...this.getWorldRefs() });
+    this.character.spawn(room);
+    this.visual.position.set(0, 0, 0);
+    this.body.animator.stop?.();
+    this.avatar.visible = true;
+
+    this.follow.reset(this.avatar.position, this.character.yaw, {
+      collision: this.character.collision,
+      ceiling: room.height,
+      fromPosition: opts.fromCamera,
+      fromTarget: opts.fromTarget,
+    });
+    this.last = { moving: false, blocked: '' };
+    this.blockLog.clear();
+    this.onState?.({ moving: false, blocked: '', label: 'Ready', keys: this.keys });
+  }
+
+  exit() {
+    if (!this.active) return;
+    this.active = false;
+    this.keys.clear();
+    removeEventListener('keydown', this._kd);
+    removeEventListener('keyup', this._ku);
+    removeEventListener('blur', this._clear);
+    document.removeEventListener('visibilitychange', this._vis);
+    this.character.vel.set(0, 0, 0);
+    this.interact.reset(); // stand up, close everything, restore chairs — layout untouched
+    this.visual.position.set(0, 0, 0);
+    this.body.animator.stop?.();
+    this.avatar.visible = false;
+    this.onState?.({ moving: false, blocked: '', label: 'Exited', keys: this.keys });
+  }
+
+  setItems(items) {
+    this.items = items;
+    if (this.active) {
+      this.character.setWorld(this.room, items);
+      this.interact.setWorld({ room: this.room, items, ...this.getWorldRefs() });
+    }
+  }
+
+  setPersona(name) {
+    if (!PERSONAS[name]) return;
+    this.persona = name;
+    this.character.setPersona(name);
+    this.applyPersonaScale();
+  }
+
+  resize(w, h) {
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.anaglyph?.setSize(w, h);
   }
 
   update(dt) {
-    if (!this.active) return;
-    const speed = (this.keys.has('ShiftLeft') ? 2.6 : 1.4);
-    const f = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
-    const s = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
-    const target = new THREE.Vector3();
-    if (f || s) {
-      const dir = new THREE.Vector3(); this.camera.getWorldDirection(dir); dir.y = 0; dir.normalize();
-      const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0));
-      target.addScaledVector(dir, f).addScaledVector(right, s).normalize().multiplyScalar(speed);
+    if (!this.active || !this.room) return;
+    const ist = this.interact.update(dt, this.keys);
+    let st;
+    if (this.interact.busy || ist) {
+      st = { moving: !!ist?.moving, speed: ist?.speed || 0, blocked: '', active: false };
+    } else {
+      st = this.character.update(this.keys, dt, this.follow.heading());
+      this.interact.scan(dt);
     }
-    this.vel.lerp(target, 1 - Math.exp(-dt * 10));
-    const p = this.camera.position;
-    p.x += this.vel.x * dt; p.z += this.vel.z * dt;
-    if (this.resolveCollisions(p)) this.collisions++;
-    const moving = this.vel.length() > 0.1;
-    this.bob += moving ? dt * 9 : 0;
-    p.y = PERSONAS[this.persona].eye + (moving ? Math.sin(this.bob) * 0.018 : 0);
+    this.body.animator.update(dt, st.speed);
+    this.interact.postAnimate();
+    this.follow.update(dt, {
+      charPos: this.avatar.position,
+      charYaw: this.character.yaw,
+      collision: this.character.collision,
+      ceiling: this.room.height,
+      override: this.interact.cameraOverride,
+    });
+
+    this.fadeForCamera();
+
+    // Blocked notifications: once when contact starts, not every frame.
+    if (st.blocked && st.blocked !== this.last.blocked) {
+      const now = performance.now();
+      if (now - (this.blockLog.get(st.blocked) || -1e9) > BLOCK_REPEAT_MS) {
+        this.blockLog.set(st.blocked, now);
+        this.onBlocked?.(st.blocked);
+      }
+    }
+    const activity = this.interact.activityLabel();
+    if (st.moving !== this.last.moving || st.blocked !== this.last.blocked || st.active !== this.last.active || activity !== this.last.activity) {
+      this.onState?.({
+        moving: st.moving, blocked: st.blocked, active: st.active, keys: this.keys,
+        label: activity || (st.blocked ? `Blocked by ${st.blocked}` : st.moving ? (st.speed > 1.8 ? 'Running' : 'Walking') : 'Idle'),
+      });
+    }
+    this.last = { moving: st.moving, blocked: st.blocked, active: st.active, activity };
+  }
+
+  /** Fade the character when the camera is squeezed right up against it. */
+  fadeForCamera() {
+    const p = this.avatar.position, c = this.camera.position;
+    const d = Math.hypot(c.x - p.x, c.z - p.z);
+    const o = Math.round(Math.max(0.3, Math.min(1, (d - 0.3) / 0.45)) * 20) / 20;
+    if (o === this.bodyOpacity) return;
+    this.bodyOpacity = o;
+    for (const m of this.bodyMats) {
+      m.transparent = o < 1 || m.userData.baseOpacity < 1;
+      m.opacity = m.userData.baseOpacity * o;
+      m.depthWrite = o >= 1;
+      m.needsUpdate = true;
+    }
   }
 
   render(scene) {
-    if (this.stereo === 'anaglyph') this.anaglyph.render(scene, this.camera);
-    else if (this.stereo === 'sbs') this.sbs.render(scene, this.camera);
+    if (this.stereo === 'anaglyph' && this.anaglyph) this.anaglyph.render(scene, this.camera);
     else this.renderer.render(scene, this.camera);
   }
 }

@@ -1,5 +1,4 @@
 // Step 4 — interactive design studio.
-import { VRButton } from 'three/examples/jsm/webxr/VRButton.js';
 import { state, history } from '../state.js';
 import { CATALOG, CATEGORIES, makeItem } from '../core/catalog.js';
 import { itemUnit, toItemUnit, fromItemUnit, round, fmtArea } from '../core/units.js';
@@ -13,6 +12,7 @@ import { toast } from './toast.js';
 
 const $ = (s) => document.querySelector(s);
 let viewer, engine, inited = false, dragTimer = 0, preview = null, diminishedUrl = null;
+let lastEditorView = 'orbit';
 
 const project = () => ({ room: state.room, items: preview ? preview.items : state.items });
 
@@ -21,6 +21,7 @@ export function initDesign(eng) {
   if (inited) return;
   inited = true;
   viewer = new Viewer($('#viewport'));
+  if (import.meta.env?.DEV) Object.assign(window, { __walk: viewer.walk, __viewer: viewer, __state: state }); // dev-only hooks for automated walk-mode checks
   viewer.on.select = (id) => select(id);
   viewer.on.move = (id, x, z, free) => {
     if (preview) return;
@@ -33,13 +34,44 @@ export function initDesign(eng) {
     throttledAnalyze();
   };
   viewer.on.moveEnd = () => { dragTimer = 0; analyze(); };
+  viewer.on.rotate = (id, rot) => {
+    if (preview) return;
+    const it = state.items.find((i) => i.id === id); if (!it) return;
+    if (!dragTimer) history.push();
+    it.rot = normAngle(rot);
+    viewer.setItems(state.items);
+    clearTimeout(dragTimer); dragTimer = setTimeout(() => (dragTimer = 0), 400);
+    throttledAnalyze();
+  };
   viewer.on.drop = (type, x, z) => addItem(type, x, z);
-  viewer.on.walkLock = (locked) => $('#walkHint').classList.toggle('hidden', locked);
+  let blockTimer = 0;
+  viewer.on.walkBlocked = (name, raw = false) => {
+    const el = $('#walkBlocked');
+    el.textContent = raw ? name : `Blocked by ${name}`;
+    el.classList.add('show');
+    clearTimeout(blockTimer); blockTimer = setTimeout(() => el.classList.remove('show'), 1600);
+  };
+  viewer.on.walkMessage = (m) => viewer.on.walkBlocked(m, true);
+  viewer.on.walkPrompt = (p) => {
+    const el = $('#walkPrompt');
+    if (!p || !p.actions.length) { el.classList.remove('show'); return; }
+    const esc = (t) => String(t).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+    el.innerHTML = `<div class="wp-title">${esc(p.title)}</div><div class="wp-acts">${p.actions.map((a) => `<div class="wp-act"><kbd>${esc(a.key)}</kbd>${esc(a.label)}</div>`).join('')}</div>`;
+    el.classList.toggle('active', !!p.active);
+    el.classList.add('show');
+  };
+  viewer.on.walkState = (s) => {
+    $('#walkState').textContent = s.label;
+    if (s.moving) $('#walkHint').classList.add('faded'); // hint fades for good once the user starts walking
+  };
   let mmT = 0;
-  viewer.on.walkTick = (cam) => {
+  const keyEls = () => [...document.querySelectorAll('#walkKeys b')];
+  const KEYMAP = { fwd: ['KeyW', 'ArrowUp'], back: ['KeyS', 'ArrowDown'], left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'] };
+  viewer.on.walkTick = (walk) => {
+    for (const el of keyEls()) el.classList.toggle('on', KEYMAP[el.dataset.k].some((k) => walk.keys.has(k)));
     if (performance.now() - mmT < 60) return; mmT = performance.now();
-    const d = cam.getWorldDirection(cam.position.clone());
-    drawPlan($('#minimap'), state.room, state.items, { pad: 8, report: state.report, player: { x: cam.position.x, z: cam.position.z, dx: d.x, dz: d.z } });
+    const p = walk.avatar.position, y = walk.character.yaw;
+    drawPlan($('#minimap'), state.room, state.items, { pad: 8, report: state.report, player: { x: p.x, z: p.z, dx: Math.sin(y), dz: Math.cos(y) } });
   };
 
   // toolbar
@@ -58,8 +90,7 @@ export function initDesign(eng) {
   $('#personaSeg').innerHTML = Object.entries(PERSONAS).map(([k, p]) => `<button data-p="${k}">${p.label}</button>`).join('');
   document.querySelectorAll('#personaSeg button').forEach((b) => (b.onclick = () => { viewer.walk.setPersona(b.dataset.p); syncHud(); }));
   document.querySelectorAll('#stereoSeg button').forEach((b) => (b.onclick = () => { viewer.walk.stereo = b.dataset.stereo; syncHud(); }));
-  $('#xrSlot').append(VRButton.createButton(viewer.renderer));
-  viewer.renderer.xr.addEventListener('sessionstart', () => { if (state.view !== 'walk') setView('walk'); });
+  $('#exitWalk').onclick = exitWalk;
 
   // AR HUD
   $('#arDiminish').onchange = applyARBackground;
@@ -224,11 +255,16 @@ function renderInspector() {
       <button class="mini" data-a="rl">⟲ 90°</button><button class="mini" data-a="rr">⟳ 90°</button>
       <button class="mini" data-a="lock">${it.locked ? '🔒 Locked' : '🔓 Lock'}</button>
     </div>
+    <div class="small muted" style="margin-top:6px">Use the ⟳ handle on the selected object in the viewport to rotate freely around its center.</div>
     <div class="btns"><button class="mini" data-a="dup">Duplicate</button><button class="mini" data-a="del" style="color:var(--red)">Delete</button></div>`;
   el.querySelector('#insClose').onclick = () => select(null);
   el.querySelectorAll('input[data-k]').forEach((inp) => (inp.onchange = () => {
-    const v = parseFloat(inp.value); if (!(v > 0) || preview) return;
-    history.push(); it[inp.dataset.k] = fromItemUnit(v, sys); viewer.setItems(state.items); analyze();
+    const k = inp.dataset.k;
+    const v = parseFloat(inp.value); if (!isFinite(v) || preview) return;
+    if (!(v > 0)) return;
+    history.push();
+    it[k] = fromItemUnit(v, sys);
+    viewer.setItems(state.items); analyze();
   }));
   el.querySelectorAll('button[data-a]').forEach((b) => (b.onclick = () => action(b.dataset.a)));
 }
@@ -252,8 +288,8 @@ function onKey(e) {
   if (state.step !== 'design' || e.target.matches('input, select, textarea')) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
-  if (state.view === 'walk') return;
   const k = e.key.toLowerCase();
+  if (state.view === 'walk') { if (k === 'escape') exitWalk(); return; }
   if (['1', '2', '3', '4'].includes(k)) { setView(['orbit', 'plan', 'walk', 'ar'][+k - 1]); return; }
   if (!state.selected) return;
   if (k === 'r') action('rr');
@@ -264,13 +300,21 @@ function onKey(e) {
 }
 
 // ---------------------------------------------------------------- views
+function exitWalk() { setView(lastEditorView === 'walk' ? 'orbit' : lastEditorView); }
+
 function setView(v) {
+  if (v !== 'walk') lastEditorView = v;
   state.view = v;
   document.querySelectorAll('#viewSeg button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+  document.querySelector('.design-grid')?.classList.toggle('walk-only', v === 'walk');
   const arOk = !!state.calibration?.ok;
   $('#arEmpty').classList.toggle('hidden', !(v === 'ar' && !arOk));
   $('#arHud').classList.toggle('hidden', !(v === 'ar' && arOk));
   $('#walkHud').classList.toggle('hidden', v !== 'walk');
+  $('#walkState').textContent = v === 'walk' ? 'Ready' : 'Idle';
+  $('#walkHint').classList.remove('faded');
+  $('#walkBlocked').classList.remove('show');
+  $('#walkPrompt').classList.remove('show');
   $('#kbdHint').classList.toggle('hidden', v === 'walk' || v === 'ar');
   $('#vpFloat').classList.toggle('hidden', v === 'walk');
   $('#sunBar').classList.toggle('hidden', v === 'ar');
